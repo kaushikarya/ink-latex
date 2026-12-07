@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Ink→LaTeX">
+<meta name="theme-color" content="#f6f4f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b192c" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<title>Ink to LaTeX</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+<section class="home" id="home">
+  <header class="hh">
+    <div class="hrow">
+      <h1>Notebooks</h1>
+      <div class="hact">
+        <div class="theme" id="themeHome" role="radiogroup" aria-label="Appearance"></div>
+        <button class="pill2" id="importBtn"><svg class="i" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 13v5.5A1.5 1.5 0 006.5 20h11a1.5 1.5 0 001.5-1.5V13"/></svg><span>Import</span></button>
+        <button class="pill2 pri" id="newBtn"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>New notebook</span></button>
+      </div>
+    </div>
+    <div class="search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg><input id="search" placeholder="Search notebooks" autocomplete="off" spellcheck="false"></div>
+  </header>
+  <div class="grid" id="grid"></div>
+  <input type="file" id="importFile" accept="application/pdf,image/*,.json,application/json" multiple hidden>
+</section>
+
+<div class="modal sheetm" id="newModal">
+  <section class="nsheet" role="dialog" aria-label="New notebook">
+    <header class="nh"><button class="link" id="newCancel">Cancel</button><b>New notebook</b><button class="link strong" id="newCreate">Create</button></header>
+    <div class="nb">
+      <input class="field big" id="newTitle" placeholder="Notebook name" autocomplete="off">
+      <div class="ph">Template</div>
+      <div class="tpls wide" id="newTpls"></div>
+    </div>
+  </section>
+</div>
+
+<div class="cardmenu pop" id="cardMenu">
+  <button class="mi" data-cm="open"><svg class="i" viewBox="0 0 24 24"><path d="M5 4.5h9l5 5v10H5z"/></svg>Open</button>
+  <button class="mi" data-cm="rename"><svg class="i" viewBox="0 0 24 24"><path d="M15.5 4.5l4 4L8 20H4v-4z"/></svg>Rename</button>
+  <button class="mi" data-cm="dup"><svg class="i" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></svg>Duplicate</button>
+  <div class="hr"></div>
+  <button class="mi danger" data-cm="del"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 002 2h6a2 2 0 002-2l1-12M9 7V4h6v3"/></svg>Delete</button>
+</div>
+
+<div id="editor" hidden>
+<header class="top">
+  <div class="left">
+    <button class="back" id="backBtn" aria-label="Back to notebooks"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg><span>Notebooks</span></button>
+    <input class="title" id="title" value="Untitled notes" aria-label="Notebook title" spellcheck="false" autocomplete="off">
+  </div>
+  <div class="right">
+    <button class="ib" id="addPage" aria-label="Add page" title="Add page" aria-expanded="false"><svg class="i" viewBox="0 0 24 24"><path d="M6.5 3.5h7l4 4v13h-11z"/><path d="M12 10.5v6M9 13.5h6"/></svg></button>
+    <button class="ib" id="exportBtn" aria-label="Export" title="Export" aria-expanded="false"><svg class="i" viewBox="0 0 24 24"><path d="M12 3.5v11M8 7.5l4-4 4 4"/><path d="M7.5 10.5H6a1.5 1.5 0 00-1.5 1.5v7A1.5 1.5 0 006 20.5h12a1.5 1.5 0 001.5-1.5v-7a1.5 1.5 0 00-1.5-1.5h-1.5"/></svg></button>
+    <button class="ib" id="more" aria-label="Page and notebook settings" title="Page and notebook settings" aria-expanded="false"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="8" cy="12" r=".9" fill="currentColor"/><circle cx="12" cy="12" r=".9" fill="currentColor"/><circle cx="16" cy="12" r=".9" fill="currentColor"/></svg></button>
+    <button class="cta" id="convertAll"><svg class="i" viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg><span>Convert to LaTeX</span></button>
+  </div>
+</header>
+
+<nav class="tools" role="toolbar" aria-label="Writing tools">
+  <button class="tl" id="tPen" aria-pressed="true" aria-label="Pen" title="Pen"><svg viewBox="0 0 28 46" class="nib"><path d="M9 46V17l5-12 5 12v29z" class="body"/><path d="M9 17l5-12 5 12z" class="tip"/><path d="M11.8 10.3L14 5l2.2 5.3z" class="ink"/><rect x="9" y="24" width="10" height="3" class="ink"/></svg></button>
+  <button class="tl" id="tHl" aria-pressed="false" aria-label="Highlighter" title="Highlighter"><svg viewBox="0 0 28 46" class="nib"><path d="M7 46V19h14v27z" class="body"/><path d="M7 19l2.5-7h9l2.5 7z" class="tip"/><path d="M10 12l1-6h6l1 6z" class="ink"/></svg></button>
+  <button class="tl" id="tEraser" aria-pressed="false" aria-label="Eraser" title="Eraser"><svg viewBox="0 0 28 46" class="nib"><path d="M7 46V16h14v30z" class="body"/><rect x="7" y="5" width="14" height="13" rx="3.5" class="eraser"/></svg></button>
+  <span class="vsep"></span>
+  <div class="swatches" id="swatches"></div>
+  <span class="vsep hide-s"></span>
+  <div class="sizes hide-s" id="sizes">
+    <button class="sz" data-size="0" aria-label="Fine" aria-pressed="false"><i style="--d:4px"></i></button>
+    <button class="sz" data-size="1" aria-label="Medium" aria-pressed="true"><i style="--d:7px"></i></button>
+    <button class="sz" data-size="2" aria-label="Bold" aria-pressed="false"><i style="--d:11px"></i></button>
+  </div>
+  <span class="vsep"></span>
+  <button class="ib sm" id="undo" aria-label="Undo" title="Undo"><svg class="i" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 010 11H11"/></svg></button>
+  <button class="ib sm" id="redo" aria-label="Redo" title="Redo"><svg class="i" viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 000 11H13"/></svg></button>
+</nav>
+
+<div class="pop" id="addPop" aria-label="Add page">
+  <div class="ph">New page</div>
+  <div class="tpls" id="addTpls"></div>
+  <div class="hr"></div>
+  <button class="mi" id="insertFile"><svg class="i" viewBox="0 0 24 24"><path d="M6.5 3.5h7l4 4v13h-11z"/><path d="M13.5 3.5v4h4M12 11v6M9 14h6"/></svg>Insert PDF or image…</button>
+  <input type="file" id="insertInput" accept="application/pdf,image/*" multiple hidden>
+</div>
+
+<div class="pop" id="morePop" aria-label="Settings">
+  <div class="ph">Template for this page</div>
+  <div class="tpls" id="pageTpls"></div>
+  <div class="row2"><span>Use this template on every page</span><button class="link" id="tplAll">Apply</button></div>
+  <div class="hr"></div>
+  <div class="ph">Appearance</div>
+  <div class="theme wide" id="themeEditor" role="radiogroup" aria-label="Appearance"></div>
+  <div class="hr"></div>
+  <button class="mi" id="finger" aria-pressed="false">Draw with finger<span class="tg"></span></button>
+  <div class="hr"></div>
+  <button class="mi" id="delPage">Delete this page</button>
+</div>
+
+<div class="pop" id="exportPop" aria-label="Export">
+  <div class="ph">Export notebook</div>
+  <button class="mi" id="expPdf"><svg class="i" viewBox="0 0 24 24"><path d="M6.5 3.5h7l4 4v13h-11z"/><path d="M13.5 3.5v4h4"/></svg>PDF of handwritten pages</button>
+  <button class="mi" id="expPng"><svg class="i" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M20.5 16l-5-5-8 7.5"/></svg>Image of this page</button>
+  <div class="hr"></div>
+  <button class="mi" id="expJson"><svg class="i" viewBox="0 0 24 24"><path d="M4 7l8-3.5L20 7v10l-8 3.5L4 17z"/><path d="M4 7l8 3.5L20 7M12 10.5v10"/></svg>Back up notebook</button>
+</div>
+
+<main class="scroller" id="scroller"><div class="pages" id="pages"></div></main>
+<div class="counter" id="counter">1 of 1</div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<div class="busy" id="busy" hidden><div class="bcard"><div class="spin"></div><span id="busyText">Working…</span></div></div>
+
+<div class="modal" id="modal">
+  <section class="studio" role="dialog" aria-label="LaTeX">
+    <header class="sh">
+      <button class="link" id="closeModal">Done</button>
+      <div class="seg tabs" id="tabs"><button data-tab="preview" aria-pressed="true">Preview</button><button data-tab="source" aria-pressed="false">LaTeX</button></div>
+      <button class="link" id="styleBtn" aria-expanded="false"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Style</button>
+    </header>
+    <div class="prog" id="prog"><div class="track"><i id="progFill"></i></div><span id="progText"></span></div>
+    <div class="sbody">
+      <div class="pane" id="previewPane"><div class="doc" id="doc"></div></div>
+      <div class="pane" id="sourcePane" hidden><textarea id="src" spellcheck="false" autocapitalize="off" autocorrect="off" aria-label="LaTeX source"></textarea></div>
+      <aside class="style" id="stylePanel" aria-label="Document style">
+        <div class="sg"><label>Format</label><div class="seg" data-set="format"><button data-v="doc">Document</button><button data-v="slides">Slides</button></div></div>
+        <div class="sg"><label>Font</label>
+          <div class="fonts" data-set="font">
+            <button data-v="cm"><b style="font-family:KaTeX_Main,serif">Aa</b>Computer Modern</button>
+            <button data-v="times"><b style="font-family:'Times New Roman',Times,serif">Aa</b>Times</button>
+            <button data-v="palatino"><b style="font-family:Palatino,'Palatino Linotype','Book Antiqua',serif">Aa</b>Palatino</button>
+            <button data-v="charter"><b style="font-family:Charter,'Bitstream Charter',Georgia,serif">Aa</b>Charter</button>
+            <button data-v="sans"><b style="font-family:'Helvetica Neue',Helvetica,Arial,sans-serif">Aa</b>Helvetica</button>
+          </div></div>
+        <div class="sg"><label>Page colour</label><div class="seg tone" data-set="tone"><button data-v="light"><i class="sw-l"></i>Light</button><button data-v="dark"><i class="sw-d"></i>Dark</button></div></div>
+        <div class="sg"><label>Text size</label><div class="seg" data-set="size"><button data-v="10">10 pt</button><button data-v="11">11 pt</button><button data-v="12">12 pt</button></div></div>
+        <div class="sg doc-only"><label>Margins</label><div class="seg" data-set="margin"><button data-v="narrow">Narrow</button><button data-v="normal">Normal</button><button data-v="wide">Wide</button></div></div>
+        <div class="sg doc-only"><label>Paper</label><div class="seg" data-set="paper"><button data-v="a4">A4</button><button data-v="letter">Letter</button></div></div>
+        <div class="sg doc-only"><label>Line spacing</label><div class="seg" data-set="spacing"><button data-v="1">Single</button><button data-v="1.15">1.15</button><button data-v="1.5">1.5</button></div></div>
+        <div class="sg slides-only"><label>Slide theme</label><div class="seg wrap" data-set="theme"><button data-v="plain">Plain</button><button data-v="default">Classic</button><button data-v="Madrid">Madrid</button><button data-v="metropolis">Metropolis</button></div></div>
+        <div class="sg slides-only"><label>Slide shape</label><div class="seg" data-set="aspect"><button data-v="169">16:9</button><button data-v="43">4:3</button></div></div>
+        <div class="sg"><label>Equations</label><div class="seg" data-set="align"><button data-v="center">Centred</button><button data-v="left">Left</button></div></div>
+        <div class="sg"><label>Read handwriting as</label><div class="seg" data-set="mode"><button data-v="auto">Auto</button><button data-v="math">Maths</button><button data-v="text">Text</button></div></div>
+        <div class="sg sw2">
+          <button class="mi" data-toggle="numbered">Number equations<span class="tg"></span></button>
+          <button class="mi" data-toggle="titleBlock">Title, author and date<span class="tg"></span></button>
+          <button class="mi doc-only" data-toggle="pageBreaks">New page for each page<span class="tg"></span></button>
+          <button class="mi slides-only" data-toggle="bullets">Text as bullet points<span class="tg"></span></button>
+        </div>
+        <div class="sg"><label for="author">Author</label><input id="author" class="field" placeholder="Your name" autocomplete="name"></div>
+      </aside>
+    </div>
+    <footer class="acts">
+      <button class="btn pri" id="copyAll"><svg class="i" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></svg>Copy LaTeX</button>
+      <button class="btn" id="printPdf"><svg class="i" viewBox="0 0 24 24"><path d="M6.5 3.5h7l4 4v13h-11z"/><path d="M13.5 3.5v4h4"/></svg>Save as PDF</button>
+      <button class="btn" id="download"><svg class="i" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>.tex file</button>
+      <button class="btn" id="overleaf"><svg class="i" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5"/></svg>Overleaf</button>
+    </footer>
+  </section>
+</div>
+<form id="olForm" action="https://www.overleaf.com/docs" method="post" target="_blank" hidden><textarea name="snip" id="olSnip"></textarea><input type="hidden" name="engine" value="pdflatex"></form>
+<div id="printRoot"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js"></script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
