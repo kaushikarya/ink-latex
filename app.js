@@ -133,12 +133,25 @@ function strokeOpts(s, last) {
   const w = widthOf(s), sim = !!s.sim;
   switch (s.k) {
     case 'fine': return { size: w * 1.45, thinning: 0, smoothing: .5, streamline: .3, simulatePressure: false, last, start: { cap: true }, end: { cap: true } };
-    case 'ball': return { size: w * 1.5, thinning: sim ? .25 : .32, smoothing: .55, streamline: sim ? .45 : .3, simulatePressure: sim, last, start: { taper: 0, cap: true }, end: { taper: 0, cap: true } };
-    case 'brush': return { size: w * 2.3, thinning: sim ? .7 : .92, smoothing: .62, streamline: sim ? .5 : .3, simulatePressure: sim, easing: t => t * t * (3 - 2 * t), last, start: { taper: w * 6, cap: true }, end: { taper: w * 9, cap: true } };
+    case 'ball': return { size: w * 1.5, thinning: sim ? .3 : .4, smoothing: .7, streamline: sim ? .5 : .34, simulatePressure: sim, last, start: { taper: 0, cap: true }, end: { taper: 0, cap: true } };
+    case 'brush': return { size: w * 2.3, thinning: sim ? .7 : .92, smoothing: .75, streamline: sim ? .55 : .36, simulatePressure: sim, easing: t => t * t * (3 - 2 * t), last, start: { taper: w * 6, cap: true }, end: { taper: w * 9, cap: true } };
     case 'pencil': return { size: w * 1.35, thinning: sim ? .3 : .45, smoothing: .45, streamline: .25, simulatePressure: sim, last, start: { taper: 0, cap: true }, end: { taper: 2, cap: true } };
-    case 'fountain': return { size: w * 1.9, thinning: sim ? .55 : .8, smoothing: .55, streamline: sim ? .45 : .26, simulatePressure: false, last, start: { taper: w * 1.5, cap: true }, end: { taper: w * 3, cap: true } };
+    case 'fountain': return { size: w * 1.9, thinning: sim ? .6 : .82, smoothing: .72, streamline: sim ? .5 : .34, simulatePressure: false, last, start: { taper: w * 1.5, cap: true }, end: { taper: w * 3, cap: true } };
     default: return { size: w * 1.7, thinning: sim ? .5 : .78, smoothing: .55, streamline: sim ? .45 : .26, simulatePressure: sim, easing: t => t, last, start: { taper: sim ? 0 : 2, cap: true }, end: { taper: sim ? 0 : 6, cap: true } };
   }
+}
+// wet ink: where the pen slows down the ink pools and the line swells; quick flicks run thinner
+const LIQUID = new Set(['fountain', 'ball', 'brush', undefined]);
+function liquidPoints(pts) {
+  if (pts.length < 3) return pts;
+  const out = new Array(pts.length); let sp = 6;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], q = pts[Math.max(0, i - 1)];
+    sp = .7 * sp + .3 * Math.hypot(p[0] - q[0], p[1] - q[1]);
+    const pool = Math.min(1.3, Math.max(.78, 1.28 - sp / 16));
+    out[i] = [p[0], p[1], Math.min(1, p[2] * pool)];
+  }
+  return out;
 }
 // fountain pen: a slanted nib makes strokes thin in one direction and broad across it
 function nibPoints(pts, sim) {
@@ -176,6 +189,7 @@ function outlinePath(pts) {
 function pathOf(s, last = true, extra) {
   if (!extra && outlineCache.has(s)) return outlineCache.get(s);
   let pts = extra ? s.pts.concat(extra) : s.pts;
+  if (s.t !== 'hl' && LIQUID.has(s.k)) pts = liquidPoints(pts);
   if (s.k === 'fountain') pts = nibPoints(pts, !!s.sim);
   const path = outlinePath(getStroke(pts, strokeOpts(s, last)));
   if (!extra && last) outlineCache.set(s, path);
@@ -185,9 +199,23 @@ function inkFor(s, paper) { return paper === 'slate' && s.t !== 'hl' && (s.c ===
 function paintStroke(c, s, paper, last = true, extra) {
   c.save();
   if (s.t === 'hl') { c.globalAlpha = paper === 'slate' ? .42 : .45; c.globalCompositeOperation = paper === 'slate' ? 'source-over' : 'multiply'; }
-  const ink = inkFor(s, paper);
-  if (s.k === 'pencil') { c.fillStyle = grainFor(c, ink) || ink; c.globalAlpha = .9; } else c.fillStyle = ink;
-  c.fill(pathOf(s, last, extra)); c.restore();
+  const ink = inkFor(s, paper), path = pathOf(s, last, extra);
+  if (s.k === 'pencil') { c.fillStyle = grainFor(c, ink) || ink; c.globalAlpha = .9; c.fill(path); c.restore(); return; }
+  if (s.t !== 'hl' && LIQUID.has(s.k)) {
+    // wet ink: slightly translucent and multiplied, so crossings and overlaps go darker like real ink
+    if (paper !== 'slate') { c.globalCompositeOperation = 'multiply'; c.globalAlpha = .97; }
+    c.fillStyle = ink; c.fill(path);
+    // a thin darker rim where the ink gathers at the edges
+    c.save(); c.clip(path); c.globalAlpha = paper === 'slate' ? .22 : .28; c.lineWidth = Math.max(.6, widthOf(s) * .3); c.strokeStyle = ink; c.lineJoin = 'round'; c.stroke(path); c.restore();
+    // tiny pools where the pen touched down and lifted
+    const p = s.pts, r = widthOf(s) * (s.k === 'brush' ? .9 : .78);
+    if (p.length > 2 && (s.k === 'ball' || s.k === undefined)) {
+      c.globalAlpha = paper === 'slate' ? .9 : .85;
+      for (const [x, y, pr] of [p[0], last ? p[p.length - 1] : null].filter(Boolean)) { c.beginPath(); c.arc(x, y, r * (.55 + .35 * Math.min(1, pr)), 0, 7); c.fill(); }
+    }
+    c.restore(); return;
+  }
+  c.fillStyle = ink; c.fill(path); c.restore();
 }
 function paintPage(c, page, skip, bmp, paper = doc.paper) {
   const h = hOf(page);
