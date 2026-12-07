@@ -208,68 +208,97 @@ function addPage(tpl, at = doc.pages.length) {
 /* Pencil writes. A finger scrolls the notebook (handled here, so the browser never
    steals a Pencil stroke to scroll). Palm touches are ignored while you write. */
 let lastPenAt = 0, fscroll = null, inertia = 0;
+// iPad/iPhone Safari: read the Pencil from touch events (touchType "stylus"). Its pointer events
+// for the Pencil can be cut short mid-stroke, which turns a line into a trail of dots.
+const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 function bindInput(v) {
   const cv = v.base;
   let rect = null;
-  const pos = e => { const r = rect || cv.getBoundingClientRect(), k = PW / r.width; return [+((e.clientX - r.left) * k).toFixed(2), +((e.clientY - r.top) * k).toFixed(2), e.pointerType === 'pen' ? Math.max(.05, +(e.pressure || .5).toFixed(3)) : .5]; };
-  // stop iOS from turning any touch on the page into scrolling, selection or the magnifier
-  const block = e => { if (e.cancelable) e.preventDefault(); };
-  cv.addEventListener('touchstart', block, { passive: false });
-  cv.addEventListener('touchmove', block, { passive: false });
-  cv.addEventListener('contextmenu', block);
-  cv.addEventListener('pointerdown', e => {
-    if (e.pointerType === 'pen') { penSeen = true; lastPenAt = performance.now(); stopScroll(); }
-    if (e.pointerType === 'touch' && !fingerDraws) { startFingerScroll(e, cv); return; }
-    const ok = e.pointerType === 'pen' || e.pointerType === 'mouse' || fingerDraws;
-    if (!ok || cur) return;
-    e.preventDefault(); cv.setPointerCapture(e.pointerId); rect = cv.getBoundingClientRect();
+  const at = (cx, cy, pr) => { const r = rect || cv.getBoundingClientRect(), k = PW / r.width; return [+((cx - r.left) * k).toFixed(2), +((cy - r.top) * k).toFixed(2), pr]; };
+
+  const begin = (id, cx, cy, pr, sim, eraseKey) => {
+    if (cur) return false;
+    rect = cv.getBoundingClientRect(); stopScroll();
     closeAllPops(); if (currentPage !== v.i) { currentPage = v.i; updateCounter(); }
-    const erase = tool === 'eraser' || e.button === 5 || (e.buttons & 32);
-    const s = tool === 'hl' && !erase ? { t: 'hl', c: hlColor, s: hlSize, pts: [pos(e)] } : { t: 'pen', c: penColor, s: penSize, sim: e.pointerType !== 'pen', pts: [pos(e)] };
-    cur = { v, id: e.pointerId, erase, removed: new Set(), s, pred: null, box: null };
-    if (erase) eraseAt(cur.s.pts[0]); else frame();
-  });
-  cv.addEventListener('pointermove', e => {
-    if (fscroll && fscroll.id === e.pointerId) { moveFingerScroll(e); return; }
-    if (!cur || cur.v !== v || e.pointerId !== cur.id) return;
-    if (e.pointerType === 'pen') lastPenAt = performance.now();
-    const evs = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
-    for (const ev of evs.length ? evs : [e]) {
-      const p = pos(ev), pts = cur.s.pts, l = pts[pts.length - 1];
-      if (Math.abs(p[0] - l[0]) + Math.abs(p[1] - l[1]) < .3) { if (p[2] !== .5) l[2] = Math.max(l[2], p[2]); continue; }
-      pts.push(p); if (cur.erase) eraseAt(p);
-    }
-    if (!cur.erase) { const pr = e.getPredictedEvents ? e.getPredictedEvents() : []; cur.pred = pr.length ? pr.slice(0, 2).map(pos) : null; frame(); }
-  });
-  const end = e => {
-    if (fscroll && fscroll.id === e.pointerId) { endFingerScroll(); return; }
-    if (!cur || cur.v !== v || e.pointerId !== cur.id) return;
-    if (e.pointerType === 'pen') lastPenAt = performance.now();
+    const erase = tool === 'eraser' || eraseKey;
+    const p = at(cx, cy, pr);
+    const s = tool === 'hl' && !erase ? { t: 'hl', c: hlColor, s: hlSize, pts: [p] } : { t: 'pen', c: penColor, s: penSize, sim, pts: [p] };
+    cur = { v, id, erase, removed: new Set(), s, pred: null, box: null };
+    if (erase) eraseAt(p); else frame();
+    return true;
+  };
+  const add = (cx, cy, pr) => {
+    const p = at(cx, cy, pr), pts = cur.s.pts, l = pts[pts.length - 1];
+    if (Math.abs(p[0] - l[0]) + Math.abs(p[1] - l[1]) < .3) { l[2] = Math.max(l[2], p[2]); return; }
+    pts.push(p); if (cur.erase) eraseAt(p);
+  };
+  const finish = () => {
     const c = cur; cur = null; rect = null; cancelAnimationFrame(rafId); rafId = 0;
     const page = doc.pages[v.i];
     if (c.erase) { if (c.removed.size) change(v.i, page.strokes.filter(s => !c.removed.has(s))); return; }
     if (c.s.t === 'hl') straighten(c.s);
-    // bake first, then clear the live layer in the same frame so the ink never flickers
-    change(v.i, [...page.strokes, c.s], c.s);
+    change(v.i, [...page.strokes, c.s], c.s);   // bake first, then clear the live layer: no flicker
     v.lctx.clearRect(0, 0, PW, hOf(page));
   };
-  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  const force = t => { const f = t.force; return f > 0 ? Math.min(1, Math.max(.05, +f.toFixed(3))) : .5; };
+
+  /* ---------- touch events: Pencil and fingers on iPad ---------- */
+  cv.addEventListener('touchstart', e => {
+    if (e.cancelable) e.preventDefault();
+    for (const t of e.changedTouches) {
+      const stylus = t.touchType === 'stylus';
+      if (stylus) { penSeen = true; lastPenAt = performance.now(); begin('t' + t.identifier, t.clientX, t.clientY, force(t), false); }
+      else if (fingerDraws && !(penSeen && performance.now() - lastPenAt < 450)) begin('t' + t.identifier, t.clientX, t.clientY, .5, true);
+      else if (!fingerDraws) startFingerScroll(t.identifier, t.clientX, t.clientY, Math.max(t.radiusX || 0, t.radiusY || 0) * 2);
+    }
+  }, { passive: false });
+  cv.addEventListener('touchmove', e => {
+    if (e.cancelable) e.preventDefault();
+    for (const t of e.changedTouches) {
+      if (cur && cur.v === v && cur.id === 't' + t.identifier) { if (t.touchType === 'stylus') lastPenAt = performance.now(); add(t.clientX, t.clientY, t.touchType === 'stylus' ? force(t) : .5); }
+      else if (fscroll && fscroll.id === 't' + t.identifier) moveFingerScroll(t.clientY);
+    }
+    if (cur && cur.v === v && !cur.erase) frame();
+  }, { passive: false });
+  const tend = e => {
+    for (const t of e.changedTouches) {
+      if (cur && cur.v === v && cur.id === 't' + t.identifier) { if (t.touchType === 'stylus') lastPenAt = performance.now(); finish(); }
+      else if (fscroll && fscroll.id === 't' + t.identifier) endFingerScroll();
+    }
+  };
+  cv.addEventListener('touchend', tend); cv.addEventListener('touchcancel', tend);
+  cv.addEventListener('contextmenu', e => e.preventDefault());
+
+  /* ---------- pointer events: mouse, trackpad, and pens on other devices ---------- */
+  cv.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch' || (IOS && e.pointerType === 'pen')) return; // handled by touch events
+    if (e.pointerType === 'pen') { penSeen = true; lastPenAt = performance.now(); }
+    e.preventDefault(); cv.setPointerCapture(e.pointerId);
+    begin('p' + e.pointerId, e.clientX, e.clientY, e.pointerType === 'pen' ? Math.max(.05, e.pressure || .5) : .5, e.pointerType !== 'pen', e.button === 5 || (e.buttons & 32));
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!cur || cur.v !== v || cur.id !== 'p' + e.pointerId) return;
+    const evs = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
+    for (const ev of evs.length ? evs : [e]) add(ev.clientX, ev.clientY, e.pointerType === 'pen' ? Math.max(.05, ev.pressure || .5) : .5);
+    if (!cur.erase) { const pr = e.getPredictedEvents ? e.getPredictedEvents() : []; cur.pred = pr.length ? pr.slice(0, 2).map(q => at(q.clientX, q.clientY, .5)) : null; frame(); }
+  });
+  const pend = e => { if (cur && cur.v === v && cur.id === 'p' + e.pointerId) finish(); };
+  cv.addEventListener('pointerup', pend); cv.addEventListener('pointercancel', pend);
 }
-function startFingerScroll(e, cv) {
+function startFingerScroll(id, x, y, size) {
   const now = performance.now();
   // palm rejection: ignore big contacts, touches while writing, and touches right after the Pencil lifts
-  if (cur || e.width > 44 || e.height > 44 || (penSeen && now - lastPenAt < 450)) return;
+  if (cur || size > 60 || (penSeen && now - lastPenAt < 450)) return;
   stopScroll();
-  cv.setPointerCapture(e.pointerId);
-  fscroll = { id: e.pointerId, y: e.clientY, x: e.clientX, t: now, vy: 0, moved: false };
+  fscroll = { id: 't' + id, y, t: now, vy: 0, moved: false };
 }
-function moveFingerScroll(e) {
-  const now = performance.now(), dy = e.clientY - fscroll.y, dt = Math.max(1, now - fscroll.t);
-  if (penSeen && now - lastPenAt < 300) return;
+function moveFingerScroll(y) {
+  const now = performance.now(), dy = y - fscroll.y, dt = Math.max(1, now - fscroll.t);
+  if (cur || (penSeen && now - lastPenAt < 300)) return;
   if (!fscroll.moved && Math.abs(dy) < 4) return;
   fscroll.moved = true;
   scroller.scrollTop -= dy;
-  fscroll.vy = .8 * (dy / dt) + .2 * fscroll.vy; fscroll.y = e.clientY; fscroll.t = now;
+  fscroll.vy = .8 * (dy / dt) + .2 * fscroll.vy; fscroll.y = y; fscroll.t = now;
 }
 function endFingerScroll() {
   let v = fscroll.vy * 16; const stale = performance.now() - fscroll.t > 80; fscroll = null;
