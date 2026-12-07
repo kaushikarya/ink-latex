@@ -17,6 +17,14 @@ const PEN_COLORS = [
 const HL_COLORS = [{ c: '#ffb36b', n: 'Apricot' }, { c: '#ffd84d', n: 'Sun' }, { c: '#8fd9b6', n: 'Mint' }, { c: '#8fb8e8', n: 'Sky' }];
 const PEN_SIZE = [2.4, 3.6, 5.6], HL_SIZE = [16, 24, 34], ERASE_R = 16;
 const PEN_RANGE = [1, 12], HL_RANGE = [8, 44];
+const PEN_KINDS = [
+  { k: 'fountain', n: 'Fountain pen', d: 'Swells with pressure, nib angle shapes the line' },
+  { k: 'ball', n: 'Ballpoint', d: 'Even, everyday line with a little pressure' },
+  { k: 'brush', n: 'Brush pen', d: 'Very pressure-sensitive with long tapers' },
+  { k: 'fine', n: 'Fineliner', d: 'Perfectly even, crisp line' },
+  { k: 'pencil', n: 'Pencil', d: 'Soft graphite texture' }
+];
+let penKind = 'fountain';
 const widthOf = s => s.w ?? (s.t === 'hl' ? HL_SIZE[s.s ?? 1] : PEN_SIZE[s.s ?? 1]);
 // Pencil pressure (0..1) -> a curve that makes light writing thin and firm writing clearly thicker
 const pcurve = f => Math.min(1, Math.max(.04, Math.pow(f, .75)));
@@ -71,7 +79,7 @@ async function makeCover(id, d) {
    ========================================================= */
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 1800); }
 function busy(text) { $('busy').hidden = !text; if (text) $('busyText').textContent = text; }
-const pops = ['addPop', 'morePop', 'exportPop', 'cardMenu'], popBtn = { addPop: 'addPage', morePop: 'more', exportPop: 'exportBtn' };
+const pops = ['addPop', 'morePop', 'exportPop', 'cardMenu', 'penPop'], popBtn = { addPop: 'addPage', morePop: 'more', exportPop: 'exportBtn', penPop: 'tPen' };
 function openPop(id) {
   for (const p of pops) { const on = p === id && !$(p).classList.contains('on'); $(p).classList.toggle('on', on); popBtn[p] && $(popBtn[p]).setAttribute('aria-expanded', on); }
   if (id === 'morePop') renderTplPickers();
@@ -122,8 +130,42 @@ function buildThemeSwitches() {
 const outlineCache = new WeakMap();
 function strokeOpts(s, last) {
   if (s.t === 'hl') return { size: widthOf(s), thinning: 0, smoothing: .6, streamline: .5, simulatePressure: false, last, start: { cap: true }, end: { cap: true } };
-  // real Pencil pressure: strong thinning so the line visibly swells and thins; no pressure: simulate it from speed
-  return { size: widthOf(s) * 1.7, thinning: s.sim ? .5 : .78, smoothing: .55, streamline: s.sim ? .45 : .26, simulatePressure: !!s.sim, easing: t => t, last, start: { taper: s.sim ? 0 : 2, cap: true }, end: { taper: s.sim ? 0 : 6, cap: true } };
+  const w = widthOf(s), sim = !!s.sim;
+  switch (s.k) {
+    case 'fine': return { size: w * 1.45, thinning: 0, smoothing: .5, streamline: .3, simulatePressure: false, last, start: { cap: true }, end: { cap: true } };
+    case 'ball': return { size: w * 1.5, thinning: sim ? .25 : .32, smoothing: .55, streamline: sim ? .45 : .3, simulatePressure: sim, last, start: { taper: 0, cap: true }, end: { taper: 0, cap: true } };
+    case 'brush': return { size: w * 2.3, thinning: sim ? .7 : .92, smoothing: .62, streamline: sim ? .5 : .3, simulatePressure: sim, easing: t => t * t * (3 - 2 * t), last, start: { taper: w * 6, cap: true }, end: { taper: w * 9, cap: true } };
+    case 'pencil': return { size: w * 1.35, thinning: sim ? .3 : .45, smoothing: .45, streamline: .25, simulatePressure: sim, last, start: { taper: 0, cap: true }, end: { taper: 2, cap: true } };
+    case 'fountain': return { size: w * 1.9, thinning: sim ? .55 : .8, smoothing: .55, streamline: sim ? .45 : .26, simulatePressure: false, last, start: { taper: w * 1.5, cap: true }, end: { taper: w * 3, cap: true } };
+    default: return { size: w * 1.7, thinning: sim ? .5 : .78, smoothing: .55, streamline: sim ? .45 : .26, simulatePressure: sim, easing: t => t, last, start: { taper: sim ? 0 : 2, cap: true }, end: { taper: sim ? 0 : 6, cap: true } };
+  }
+}
+// fountain pen: a slanted nib makes strokes thin in one direction and broad across it
+function nibPoints(pts, sim) {
+  const ang = -Math.PI / 4, out = new Array(pts.length);
+  let prev = pts[0], speedP = .5;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], q = pts[Math.min(pts.length - 1, i + 2)], a = pts[Math.max(0, i - 2)];
+    const dx = q[0] - a[0], dy = q[1] - a[1], len = Math.hypot(dx, dy);
+    const dir = len > .01 ? Math.abs(Math.sin(Math.atan2(dy, dx) - ang)) : .7;
+    let pr = p[2];
+    if (sim) { const sp = Math.hypot(p[0] - prev[0], p[1] - prev[1]); speedP = .75 * speedP + .25 * Math.max(.25, 1 - sp / 14); pr = speedP; }
+    out[i] = [p[0], p[1], Math.max(.05, pr * (.35 + .65 * dir))];
+    prev = p;
+  }
+  return out;
+}
+// pencil: a grainy fill per colour, built once
+const grainCache = new Map();
+function grainFor(c, color) {
+  if (grainCache.has(color)) return grainCache.get(color);
+  const n = 96, g = document.createElement('canvas'); g.width = g.height = n; const x = g.getContext('2d');
+  const img = x.createImageData(n, n), r = parseInt(color.slice(1, 3), 16), gr = parseInt(color.slice(3, 5), 16), b = parseInt(color.slice(5, 7), 16);
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < n * n; i++) { const v = rnd(); img.data[i * 4] = r; img.data[i * 4 + 1] = gr; img.data[i * 4 + 2] = b; img.data[i * 4 + 3] = v < .12 ? 40 : v < .4 ? 150 : 225; }
+  x.putImageData(img, 0, 0); const pat = c.createPattern(g, 'repeat');
+  if (pat && pat.setTransform) pat.setTransform(new DOMMatrix().scale(.5));
+  grainCache.set(color, pat); return pat;
 }
 function outlinePath(pts) {
   const p = new Path2D(); const n = pts.length; if (n < 2) return p;
@@ -133,7 +175,8 @@ function outlinePath(pts) {
 }
 function pathOf(s, last = true, extra) {
   if (!extra && outlineCache.has(s)) return outlineCache.get(s);
-  const pts = extra ? s.pts.concat(extra) : s.pts;
+  let pts = extra ? s.pts.concat(extra) : s.pts;
+  if (s.k === 'fountain') pts = nibPoints(pts, !!s.sim);
   const path = outlinePath(getStroke(pts, strokeOpts(s, last)));
   if (!extra && last) outlineCache.set(s, path);
   return path;
@@ -142,7 +185,9 @@ function inkFor(s, paper) { return paper === 'slate' && s.t !== 'hl' && (s.c ===
 function paintStroke(c, s, paper, last = true, extra) {
   c.save();
   if (s.t === 'hl') { c.globalAlpha = paper === 'slate' ? .42 : .45; c.globalCompositeOperation = paper === 'slate' ? 'source-over' : 'multiply'; }
-  c.fillStyle = inkFor(s, paper); c.fill(pathOf(s, last, extra)); c.restore();
+  const ink = inkFor(s, paper);
+  if (s.k === 'pencil') { c.fillStyle = grainFor(c, ink) || ink; c.globalAlpha = .9; } else c.fillStyle = ink;
+  c.fill(pathOf(s, last, extra)); c.restore();
 }
 function paintPage(c, page, skip, bmp, paper = doc.paper) {
   const h = hOf(page);
@@ -227,7 +272,7 @@ function bindInput(v) {
     closeAllPops(); if (currentPage !== v.i) { currentPage = v.i; updateCounter(); }
     const erase = tool === 'eraser' || eraseKey;
     const p = at(cx, cy, pr);
-    const s = tool === 'hl' && !erase ? { t: 'hl', c: hlColor, w: hlW, pts: [p] } : { t: 'pen', c: penColor, w: penW, sim, pts: [p] };
+    const s = tool === 'hl' && !erase ? { t: 'hl', c: hlColor, w: hlW, pts: [p] } : { t: 'pen', k: penKind, c: penColor, w: penW, sim, pts: [p] };
     cur = { v, id, erase, removed: new Set(), s, pred: null, box: null };
     if (erase) eraseAt(p); else frame();
     return true;
@@ -420,7 +465,7 @@ function setTool(t) {
   $('tPen').setAttribute('aria-pressed', t === 'pen'); $('tHl').setAttribute('aria-pressed', t === 'hl'); $('tEraser').setAttribute('aria-pressed', t === 'eraser');
   renderSwatches(); syncSizes();
 }
-$('tPen').onclick = () => setTool('pen'); $('tHl').onclick = () => setTool('hl'); $('tEraser').onclick = () => setTool('eraser');
+$('tPen').onclick = () => { if (tool === 'pen') openPenPicker(); else setTool('pen'); }; $('tHl').onclick = () => setTool('hl'); $('tEraser').onclick = () => setTool('eraser');
 function renderSwatches() {
   const box = $('swatches'); box.textContent = '';
   const list = tool === 'hl' ? HL_COLORS : PEN_COLORS, active = tool === 'hl' ? hlColor : penColor;
@@ -430,7 +475,28 @@ function renderSwatches() {
     b.onclick = () => { if (tool === 'hl') hlColor = c; else { penColor = c; if (tool === 'eraser') tool = 'pen'; } prefs.set('pen', penColor); prefs.set('hl', hlColor); setTool(tool); };
     box.append(b);
   }
+  if (tool !== 'eraser') {
+    const known = list.some(x => x.c === active), b = document.createElement('label'); b.className = 'sw custom'; b.title = 'Custom colour';
+    b.setAttribute('aria-pressed', !known); b.style.setProperty('--c', known ? 'conic-gradient(#ff6500,#ffd84d,#1b7f5a,#1e3e62,#7a3ff2,#d7263d,#ff6500)' : active);
+    b.innerHTML = '<i></i><input type="color" aria-label="Custom colour">'; const inp = b.querySelector('input'); inp.value = active;
+    inp.oninput = () => { if (tool === 'hl') hlColor = inp.value; else penColor = inp.value; prefs.set('pen', penColor); prefs.set('hl', hlColor); document.documentElement.style.setProperty('--tc', penColor); syncSizes(); };
+    inp.onchange = () => setTool(tool);
+    box.append(b);
+  }
   document.documentElement.style.setProperty('--tc', penColor); document.documentElement.style.setProperty('--hc', hlColor);
+}
+function openPenPicker() {
+  const box = $('penKinds'); box.textContent = '';
+  for (const p of PEN_KINDS) {
+    const b = document.createElement('button'); b.className = 'pk'; b.setAttribute('aria-pressed', p.k === penKind);
+    const c = document.createElement('canvas'); c.width = 240; c.height = 64; const g = c.getContext('2d'); g.scale(240 / 200, 64 / 52);
+    const pts = []; for (let i = 0; i <= 60; i++) { const t = i / 60; pts.push([14 + t * 172, 28 + 13 * Math.sin(t * Math.PI * 2.2), .15 + .85 * Math.sin(Math.PI * t)]); }
+    paintStroke(g, { t: 'pen', k: p.k, c: penColor, w: 3.4, sim: false, pts }, 'white');
+    const tx = document.createElement('span'); tx.innerHTML = `<b>${p.n}</b><small>${p.d}</small>`;
+    b.append(c, tx); b.onclick = () => { penKind = p.k; prefs.set('penKind', penKind); closeAllPops(); toast(p.n); };
+    box.append(b);
+  }
+  openPop('penPop');
 }
 function syncSizes() {
   const hl = tool === 'hl', r = hl ? HL_RANGE : PEN_RANGE, w = hl ? hlW : penW, el = $('thick');
@@ -906,7 +972,7 @@ $('printPdf').onclick = () => {
 /* =========================================================
    Start
    ========================================================= */
-penColor = prefs.get('pen', penColor); hlColor = prefs.get('hl', hlColor); penW = prefs.get('penW', 3.6); hlW = prefs.get('hlW', 24); fingerDraws = prefs.get('finger', false);
+penColor = prefs.get('pen', penColor); hlColor = prefs.get('hl', hlColor); penW = prefs.get('penW', 3.6); hlW = prefs.get('hlW', 24); penKind = prefs.get('penKind', 'fountain'); fingerDraws = prefs.get('finger', false);
 buildThemeSwitches(); setTool('pen'); syncFinger(); syncUndo();
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyTheme(prefs.get('theme', 'auto')));
 {
