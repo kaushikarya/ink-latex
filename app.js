@@ -247,18 +247,49 @@ function layout() {
 }
 new ResizeObserver(layout).observe(scroller);
 const io = new IntersectionObserver(es => { for (const e of es) { const v = views.find(x => x.el === e.target); if (v) e.isIntersecting ? allocate(v) : release(v); } }, { root: scroller, rootMargin: '1000px 0px' });
+// Each page's canvases only cover the part of the page near the screen, drawn at the iPad's full
+// pixel density. That keeps ink sharp at any zoom without running out of memory.
+const WIN_MARGIN = 260, MAX_PX = 13e6;
 function allocate(v) {
   const page = doc.pages[v.i]; if (!page) return;
-  const r = v.el.getBoundingClientRect(), h = hOf(page), d = Math.min(devicePixelRatio || 1, 2, Math.sqrt(9e6 / (r.width * r.width * h / PW)));
-  for (const cv of [v.base, v.live]) { cv.width = Math.round(r.width * d); cv.height = Math.round(r.width * d * h / PW); }
-  v.k = v.base.width / PW; v.on = true;
-  v.bctx.setTransform(v.k, 0, 0, v.k, 0, 0); v.lctx.setTransform(v.k, 0, 0, v.k, 0, 0);
-  v.bmp = null;
-  if (page.bg) bitmapFor(page.bg, v.base.width).then(b => { if (v.on && doc && doc.pages[v.i] === page) { v.bmp = b; repaint(v); } });
+  const pr = v.el.getBoundingClientRect(), sr = scroller.getBoundingClientRect(), h = hOf(page), pageH = pr.width * h / PW;
+  let x0 = Math.max(0, sr.left - pr.left - WIN_MARGIN), y0 = Math.max(0, sr.top - pr.top - WIN_MARGIN);
+  let x1 = Math.min(pr.width, sr.right - pr.left + WIN_MARGIN), y1 = Math.min(pageH, sr.bottom - pr.top + WIN_MARGIN);
+  if (x1 - x0 < 1 || y1 - y0 < 1) { x0 = 0; y0 = 0; x1 = Math.min(pr.width, 200); y1 = Math.min(pageH, 200); }
+  x0 = Math.floor(x0); y0 = Math.floor(y0); x1 = Math.ceil(x1); y1 = Math.ceil(y1);
+  let d = Math.min(devicePixelRatio || 1, 3); const area = (x1 - x0) * (y1 - y0) * d * d; if (area > MAX_PX) d *= Math.sqrt(MAX_PX / area);
+  for (const cv of [v.base, v.live]) {
+    cv.width = Math.round((x1 - x0) * d); cv.height = Math.round((y1 - y0) * d);
+    Object.assign(cv.style, { left: x0 + 'px', top: y0 + 'px', width: (x1 - x0) + 'px', height: (y1 - y0) + 'px' });
+  }
+  v.win = { x0, y0, x1, y1, pw: pr.width, ph: pageH }; v.k = pr.width / PW * d; v.ox = x0 * d; v.oy = y0 * d; v.on = true;
+  place(v.bctx, v); place(v.lctx, v);
+  const want = Math.min(4000, Math.round(pr.width * d / 100) * 100);
+  if (page.bg) { if (!v.bmp || v.bmpW !== want) { const p0 = page; bitmapFor(page.bg, want).then(b => { if (v.on && doc && doc.pages[v.i] === p0) { v.bmp = b; v.bmpW = want; repaint(v); } }); } }
+  else v.bmp = null;
   repaint(v);
 }
-function release(v) { v.on = false; v.bmp = null; for (const cv of [v.base, v.live]) { cv.width = cv.height = 0; } const p = doc && doc.pages[v.i]; if (p && p.bg) dropBitmaps(p.bg); }
-function repaint(v, skip) { if (v && v.on) { v.bctx.setTransform(v.k, 0, 0, v.k, 0, 0); paintPage(v.bctx, doc.pages[v.i], skip, v.bmp); } }
+const place = (c, v) => c.setTransform(v.k, 0, 0, v.k, -v.ox, -v.oy);
+function release(v) { v.on = false; v.bmp = null; v.win = null; for (const cv of [v.base, v.live]) { cv.width = cv.height = 0; } const p = doc && doc.pages[v.i]; if (p && p.bg) dropBitmaps(p.bg); }
+function repaint(v, skip) { if (v && v.on) { place(v.bctx, v); v.bctx.clearRect(0, 0, PW, hOf(doc.pages[v.i])); paintPage(v.bctx, doc.pages[v.i], skip, v.bmp); } }
+// when scrolling moves outside the drawn part of a page, draw the new part
+let rewinRaf = 0;
+function rewindow() {
+  if (rewinRaf) return;
+  rewinRaf = requestAnimationFrame(() => {
+    rewinRaf = 0; if (!doc || pinch || cur) return;
+    const sr = scroller.getBoundingClientRect();
+    for (const v of views) {
+      if (!v.on || !v.win) continue;
+      const pr = v.el.getBoundingClientRect();
+      if (Math.abs(pr.width - v.win.pw) > 1) { allocate(v); continue; }
+      const vx0 = Math.max(0, sr.left - pr.left), vy0 = Math.max(0, sr.top - pr.top), vx1 = Math.min(pr.width, sr.right - pr.left), vy1 = Math.min(v.win.ph, sr.bottom - pr.top);
+      if (vx1 <= vx0 || vy1 <= vy0) continue;
+      const w = v.win, edge = 60;
+      if ((vx0 < w.x0 + edge && w.x0 > 0) || (vy0 < w.y0 + edge && w.y0 > 0) || (vx1 > w.x1 - edge && w.x1 < w.pw - 1) || (vy1 > w.y1 - edge && w.y1 < w.ph - 1)) allocate(v);
+    }
+  });
+}
 function buildPages() {
   for (const v of views) io.unobserve(v.el);
   views.length = 0; pagesEl.textContent = '';
@@ -290,7 +321,7 @@ let lastPenAt = 0, fscroll = null, inertia = 0;
 // for the Pencil can be cut short mid-stroke, which turns a line into a trail of dots.
 const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 function bindInput(v) {
-  const cv = v.base;
+  const cv = v.el;
   let rect = null;
   const at = (cx, cy, pr) => { const r = rect || cv.getBoundingClientRect(), k = PW / r.width; return [+((cx - r.left) * k).toFixed(2), +((cy - r.top) * k).toFixed(2), pr]; };
 
@@ -404,7 +435,7 @@ const ZMIN = .6, ZMAX = 3;
     let handled = false;
     for (const t of e.changedTouches) {
       if (!isFinger(t)) continue;
-      if (fingerDraws && e.target.tagName === 'CANVAS' && fingers.size === 0) continue; // finger-drawing mode: one finger draws
+      if (fingerDraws && e.target.closest('.page') && fingers.size === 0) continue; // finger-drawing mode: one finger draws
       fingerDown('t' + t.identifier, t.clientX, t.clientY, Math.max(t.radiusX || 0, t.radiusY || 0) * 2); handled = true;
     }
     if (handled && e.cancelable) e.preventDefault();
@@ -507,7 +538,7 @@ function change(i, strokes, added) {
   undoStack.push({ i, before: doc.pages[i].strokes }); if (undoStack.length > 300) undoStack.shift(); redoStack = [];
   doc.pages[i].strokes = strokes;
   const v = views[i];
-  if (added && v && v.on) { v.bctx.setTransform(v.k, 0, 0, v.k, 0, 0); paintStroke(v.bctx, added, doc.pages[i].bg ? 'white' : doc.paper); } else repaint(v);
+  if (added && v && v.on) { place(v.bctx, v); paintStroke(v.bctx, added, doc.pages[i].bg ? 'white' : doc.paper); } else repaint(v);
   syncUndo(); save();
 }
 function syncUndo() { $('undo').disabled = !undoStack.length; $('redo').disabled = !redoStack.length; }
@@ -608,6 +639,7 @@ $('title').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.bl
 function updateCounter() { if (doc) $('counter').textContent = `Page ${currentPage + 1} of ${doc.pages.length}`; }
 scroller.addEventListener('scroll', () => {
   if (cur || !doc) return;
+  rewindow();
   const mid = innerHeight / 2; let best = currentPage, bd = Infinity;
   views.forEach((v, i) => { const r = v.el.getBoundingClientRect(), d = Math.abs((r.top + r.bottom) / 2 - mid); if (d < bd) { bd = d; best = i; } });
   if (best !== currentPage) { currentPage = best; updateCounter(); }

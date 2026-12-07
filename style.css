@@ -500,3 +500,7 @@ body{background:
 .tl#tPen{position:relative}
 .tl#tPen::after{content:"";position:absolute;top:6px;right:5px;width:5px;height:5px;border-radius:50%;background:var(--faint);opacity:0;transition:opacity .2s}
 .tl#tPen[aria-pressed=true]::after{opacity:1}
+
+/* v11: canvases cover only the visible part of a page; the page itself takes the input */
+.page{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.page canvas{inset:auto;pointer-events:none}
