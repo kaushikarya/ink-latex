@@ -328,21 +328,18 @@ function bindInput(v) {
       const stylus = t.touchType === 'stylus';
       if (stylus) { penSeen = true; lastPenAt = performance.now(); const f = t.force > 0; if (begin('t' + t.identifier, t.clientX, t.clientY, f ? +pcurve(Math.min(1, t.force)).toFixed(3) : .5, !f)) cur.forced = f; }
       else if (fingerDraws && !(penSeen && performance.now() - lastPenAt < 450)) begin('t' + t.identifier, t.clientX, t.clientY, .5, true);
-      else if (!fingerDraws) fingerDown('t' + t.identifier, t.clientX, t.clientY, Math.max(t.radiusX || 0, t.radiusY || 0) * 2);
     }
   }, { passive: false });
   cv.addEventListener('touchmove', e => {
     if (e.cancelable) e.preventDefault();
     for (const t of e.changedTouches) {
       if (cur && cur.v === v && cur.id === 't' + t.identifier) { if (t.touchType === 'stylus') { lastPenAt = performance.now(); const f = force(t); if (cur.forced && cur.s.sim) cur.s.sim = false; add(t.clientX, t.clientY, f); } else add(t.clientX, t.clientY, .5); }
-      else fingerMove('t' + t.identifier, t.clientX, t.clientY);
     }
     if (cur && cur.v === v && !cur.erase) frame();
   }, { passive: false });
   const tend = e => {
     for (const t of e.changedTouches) {
       if (cur && cur.v === v && cur.id === 't' + t.identifier) { if (t.touchType === 'stylus') lastPenAt = performance.now(); finish(); }
-      else fingerUp('t' + t.identifier);
     }
   };
   cv.addEventListener('touchend', tend); cv.addEventListener('touchcancel', tend);
@@ -370,7 +367,7 @@ const fingers = new Map();
 function fingerDown(id, x, y, size) {
   const now = performance.now();
   // palm rejection: ignore big contacts, touches while writing, and touches right after the Pencil lifts
-  if (cur || size > 60 || (penSeen && now - lastPenAt < 450)) return;
+  if (cur || size > 130 || (penSeen && now - lastPenAt < 350)) return;
   stopScroll(); fingers.set(id, { x, y });
   if (fingers.size === 1) fscroll = { id, x, y, t: now, vx: 0, vy: 0, moved: false };
   else if (fingers.size === 2) { fscroll = null; startPinch(); }
@@ -399,6 +396,44 @@ function endFingerScroll() {
   inertia = requestAnimationFrame(step);
 }
 const ZMIN = .6, ZMAX = 3;
+{
+  const mine = e => !e.target.closest('button, input, textarea, label, a');
+  const isFinger = t => t.touchType !== 'stylus';
+  scroller.addEventListener('touchstart', e => {
+    if (!doc || !mine(e)) return;
+    let handled = false;
+    for (const t of e.changedTouches) {
+      if (!isFinger(t)) continue;
+      if (fingerDraws && e.target.tagName === 'CANVAS' && fingers.size === 0) continue; // finger-drawing mode: one finger draws
+      fingerDown('t' + t.identifier, t.clientX, t.clientY, Math.max(t.radiusX || 0, t.radiusY || 0) * 2); handled = true;
+    }
+    if (handled && e.cancelable) e.preventDefault();
+  }, { passive: false, capture: true });
+  scroller.addEventListener('touchmove', e => {
+    let handled = false;
+    for (const t of e.changedTouches) if (fingers.has('t' + t.identifier)) { fingerMove('t' + t.identifier, t.clientX, t.clientY); handled = true; }
+    if (handled && e.cancelable) e.preventDefault();
+  }, { passive: false, capture: true });
+  const up = e => { for (const t of e.changedTouches) fingerUp('t' + t.identifier); };
+  scroller.addEventListener('touchend', up, { capture: true });
+  scroller.addEventListener('touchcancel', up, { capture: true });
+  // Safari reports pinches as gesture events too; use them when they arrive (they are very reliable on iPad)
+  let g = null;
+  scroller.addEventListener('gesturestart', e => {
+    e.preventDefault(); if (!doc || cur) return;
+    if (!pinch) { fingers.clear(); fingers.set('ga', { x: e.clientX - 50, y: e.clientY }); fingers.set('gb', { x: e.clientX + 50, y: e.clientY }); startPinch(); fingers.clear(); }
+    g = { scale0: e.scale || 1 };
+  }, { passive: false });
+  scroller.addEventListener('gesturechange', e => {
+    e.preventDefault(); if (!g || !pinch) return;
+    const z = Math.min(ZMAX, Math.max(ZMIN, pinch.z0 * (e.scale || 1) / g.scale0));
+    pinch.k = z / pinch.z0;
+    pagesEl.style.transform = `translate(${pinch.tx}px,${pinch.ty}px) scale(${pinch.k})`; showZoom(z);
+  }, { passive: false });
+  scroller.addEventListener('gestureend', e => { e.preventDefault(); if (g && pinch) endPinch(); g = null; }, { passive: false });
+  // block Safari's own page zoom anywhere in the app
+  document.addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
+}
 function startPinch() {
   const [a, b] = [...fingers.values()], r = scroller.getBoundingClientRect();
   const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;

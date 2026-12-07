@@ -1,5 +1,5 @@
 // Keeps the app, the engine and the model on the device so it works offline.
-const CACHE = 'ink-latex-v10';
+const CACHE = 'ink-latex-v11';
 const APP = ['./', './index.html', './app.js', './style.css', './templates.js', './latex.js', './store.js', './split.js', './freehand.js', './worker.js', './preprocess.js', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
