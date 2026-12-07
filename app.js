@@ -16,13 +16,17 @@ const PEN_COLORS = [
 ];
 const HL_COLORS = [{ c: '#ffb36b', n: 'Apricot' }, { c: '#ffd84d', n: 'Sun' }, { c: '#8fd9b6', n: 'Mint' }, { c: '#8fb8e8', n: 'Sky' }];
 const PEN_SIZE = [2.4, 3.6, 5.6], HL_SIZE = [16, 24, 34], ERASE_R = 16;
+const PEN_RANGE = [1, 12], HL_RANGE = [8, 44];
+const widthOf = s => s.w ?? (s.t === 'hl' ? HL_SIZE[s.s ?? 1] : PEN_SIZE[s.s ?? 1]);
+// Pencil pressure (0..1) -> a curve that makes light writing thin and firm writing clearly thicker
+const pcurve = f => Math.min(1, Math.max(.04, Math.pow(f, .75)));
 
 /* =========================================================
    State
    ========================================================= */
 let doc = null, nbId = null;
 function newDoc(title = 'Untitled notes', paper = 'white', tpl = 'ruled') { return { v: 2, title, paper, pages: [{ tpl, strokes: [] }] }; }
-let tool = 'pen', penColor = PEN_COLORS[0].c, hlColor = HL_COLORS[0].c, penSize = 1, hlSize = 1, fingerDraws = false, penSeen = false;
+let tool = 'pen', penColor = PEN_COLORS[0].c, hlColor = HL_COLORS[0].c, penW = 3.6, hlW = 24, fingerDraws = false, penSeen = false;
 let undoStack = [], redoStack = [], cur = null, currentPage = 0;
 const views = [];
 const hOf = p => p.h || PH;
@@ -117,8 +121,9 @@ function buildThemeSwitches() {
    ========================================================= */
 const outlineCache = new WeakMap();
 function strokeOpts(s, last) {
-  if (s.t === 'hl') return { size: HL_SIZE[s.s], thinning: 0, smoothing: .6, streamline: .5, simulatePressure: false, last, start: { cap: true }, end: { cap: true } };
-  return { size: PEN_SIZE[s.s] * 1.6, thinning: s.sim ? .45 : .55, smoothing: .55, streamline: s.sim ? .45 : .28, simulatePressure: !!s.sim, easing: t => Math.sin(t * Math.PI / 2), last, start: { taper: 0, cap: true }, end: { taper: s.sim ? 0 : 4, cap: true } };
+  if (s.t === 'hl') return { size: widthOf(s), thinning: 0, smoothing: .6, streamline: .5, simulatePressure: false, last, start: { cap: true }, end: { cap: true } };
+  // real Pencil pressure: strong thinning so the line visibly swells and thins; no pressure: simulate it from speed
+  return { size: widthOf(s) * 1.7, thinning: s.sim ? .5 : .78, smoothing: .55, streamline: s.sim ? .45 : .26, simulatePressure: !!s.sim, easing: t => t, last, start: { taper: s.sim ? 0 : 2, cap: true }, end: { taper: s.sim ? 0 : 6, cap: true } };
 }
 function outlinePath(pts) {
   const p = new Path2D(); const n = pts.length; if (n < 2) return p;
@@ -163,7 +168,7 @@ function dropBitmaps(id) { for (const k of [...bmpCache.keys()]) if (k.startsWit
 const scroller = $('scroller'), pagesEl = $('pages');
 function layout() {
   if (!doc) return;
-  const w = Math.min(scroller.clientWidth - (innerWidth < 600 ? 16 : 64), 920);
+  const w = Math.round(Math.min(scroller.clientWidth - (innerWidth < 600 ? 16 : 64), 920) * zoom);
   document.documentElement.style.setProperty('--pw', w + 'px');
   for (const v of views) if (v.on) allocate(v);
 }
@@ -171,7 +176,7 @@ new ResizeObserver(layout).observe(scroller);
 const io = new IntersectionObserver(es => { for (const e of es) { const v = views.find(x => x.el === e.target); if (v) e.isIntersecting ? allocate(v) : release(v); } }, { root: scroller, rootMargin: '1000px 0px' });
 function allocate(v) {
   const page = doc.pages[v.i]; if (!page) return;
-  const r = v.el.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2), h = hOf(page);
+  const r = v.el.getBoundingClientRect(), h = hOf(page), d = Math.min(devicePixelRatio || 1, 2, Math.sqrt(9e6 / (r.width * r.width * h / PW)));
   for (const cv of [v.base, v.live]) { cv.width = Math.round(r.width * d); cv.height = Math.round(r.width * d * h / PW); }
   v.k = v.base.width / PW; v.on = true;
   v.bctx.setTransform(v.k, 0, 0, v.k, 0, 0); v.lctx.setTransform(v.k, 0, 0, v.k, 0, 0);
@@ -222,7 +227,7 @@ function bindInput(v) {
     closeAllPops(); if (currentPage !== v.i) { currentPage = v.i; updateCounter(); }
     const erase = tool === 'eraser' || eraseKey;
     const p = at(cx, cy, pr);
-    const s = tool === 'hl' && !erase ? { t: 'hl', c: hlColor, s: hlSize, pts: [p] } : { t: 'pen', c: penColor, s: penSize, sim, pts: [p] };
+    const s = tool === 'hl' && !erase ? { t: 'hl', c: hlColor, w: hlW, pts: [p] } : { t: 'pen', c: penColor, w: penW, sim, pts: [p] };
     cur = { v, id, erase, removed: new Set(), s, pred: null, box: null };
     if (erase) eraseAt(p); else frame();
     return true;
@@ -236,34 +241,35 @@ function bindInput(v) {
     const c = cur; cur = null; rect = null; cancelAnimationFrame(rafId); rafId = 0;
     const page = doc.pages[v.i];
     if (c.erase) { if (c.removed.size) change(v.i, page.strokes.filter(s => !c.removed.has(s))); return; }
+    if (c.s.t === 'pen' && c.id[0] === 't' && !c.forced) c.s.sim = true;
     if (c.s.t === 'hl') straighten(c.s);
     change(v.i, [...page.strokes, c.s], c.s);   // bake first, then clear the live layer: no flicker
     v.lctx.clearRect(0, 0, PW, hOf(page));
   };
-  const force = t => { const f = t.force; return f > 0 ? Math.min(1, Math.max(.05, +f.toFixed(3))) : .5; };
+  const force = t => { const f = t.force; if (f > 0) { if (cur) cur.forced = true; return +pcurve(Math.min(1, f)).toFixed(3); } return .5; };
 
   /* ---------- touch events: Pencil and fingers on iPad ---------- */
   cv.addEventListener('touchstart', e => {
     if (e.cancelable) e.preventDefault();
     for (const t of e.changedTouches) {
       const stylus = t.touchType === 'stylus';
-      if (stylus) { penSeen = true; lastPenAt = performance.now(); begin('t' + t.identifier, t.clientX, t.clientY, force(t), false); }
+      if (stylus) { penSeen = true; lastPenAt = performance.now(); const f = t.force > 0; if (begin('t' + t.identifier, t.clientX, t.clientY, f ? +pcurve(Math.min(1, t.force)).toFixed(3) : .5, !f)) cur.forced = f; }
       else if (fingerDraws && !(penSeen && performance.now() - lastPenAt < 450)) begin('t' + t.identifier, t.clientX, t.clientY, .5, true);
-      else if (!fingerDraws) startFingerScroll(t.identifier, t.clientX, t.clientY, Math.max(t.radiusX || 0, t.radiusY || 0) * 2);
+      else if (!fingerDraws) fingerDown('t' + t.identifier, t.clientX, t.clientY, Math.max(t.radiusX || 0, t.radiusY || 0) * 2);
     }
   }, { passive: false });
   cv.addEventListener('touchmove', e => {
     if (e.cancelable) e.preventDefault();
     for (const t of e.changedTouches) {
-      if (cur && cur.v === v && cur.id === 't' + t.identifier) { if (t.touchType === 'stylus') lastPenAt = performance.now(); add(t.clientX, t.clientY, t.touchType === 'stylus' ? force(t) : .5); }
-      else if (fscroll && fscroll.id === 't' + t.identifier) moveFingerScroll(t.clientY);
+      if (cur && cur.v === v && cur.id === 't' + t.identifier) { if (t.touchType === 'stylus') { lastPenAt = performance.now(); const f = force(t); if (cur.forced && cur.s.sim) cur.s.sim = false; add(t.clientX, t.clientY, f); } else add(t.clientX, t.clientY, .5); }
+      else fingerMove('t' + t.identifier, t.clientX, t.clientY);
     }
     if (cur && cur.v === v && !cur.erase) frame();
   }, { passive: false });
   const tend = e => {
     for (const t of e.changedTouches) {
       if (cur && cur.v === v && cur.id === 't' + t.identifier) { if (t.touchType === 'stylus') lastPenAt = performance.now(); finish(); }
-      else if (fscroll && fscroll.id === 't' + t.identifier) endFingerScroll();
+      else fingerUp('t' + t.identifier);
     }
   };
   cv.addEventListener('touchend', tend); cv.addEventListener('touchcancel', tend);
@@ -274,38 +280,84 @@ function bindInput(v) {
     if (e.pointerType === 'touch' || (IOS && e.pointerType === 'pen')) return; // handled by touch events
     if (e.pointerType === 'pen') { penSeen = true; lastPenAt = performance.now(); }
     e.preventDefault(); cv.setPointerCapture(e.pointerId);
-    begin('p' + e.pointerId, e.clientX, e.clientY, e.pointerType === 'pen' ? Math.max(.05, e.pressure || .5) : .5, e.pointerType !== 'pen', e.button === 5 || (e.buttons & 32));
+    begin('p' + e.pointerId, e.clientX, e.clientY, e.pointerType === 'pen' ? pcurve(e.pressure || .5) : .5, e.pointerType !== 'pen', e.button === 5 || (e.buttons & 32));
   });
   cv.addEventListener('pointermove', e => {
     if (!cur || cur.v !== v || cur.id !== 'p' + e.pointerId) return;
     const evs = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
-    for (const ev of evs.length ? evs : [e]) add(ev.clientX, ev.clientY, e.pointerType === 'pen' ? Math.max(.05, ev.pressure || .5) : .5);
+    for (const ev of evs.length ? evs : [e]) add(ev.clientX, ev.clientY, e.pointerType === 'pen' ? pcurve(ev.pressure || .5) : .5);
     if (!cur.erase) { const pr = e.getPredictedEvents ? e.getPredictedEvents() : []; cur.pred = pr.length ? pr.slice(0, 2).map(q => at(q.clientX, q.clientY, .5)) : null; frame(); }
   });
   const pend = e => { if (cur && cur.v === v && cur.id === 'p' + e.pointerId) finish(); };
   cv.addEventListener('pointerup', pend); cv.addEventListener('pointercancel', pend);
 }
-function startFingerScroll(id, x, y, size) {
+/* ---------- finger gestures: one finger scrolls, two fingers pinch to zoom ---------- */
+let zoom = 1, pinch = null;
+const fingers = new Map();
+function fingerDown(id, x, y, size) {
   const now = performance.now();
   // palm rejection: ignore big contacts, touches while writing, and touches right after the Pencil lifts
   if (cur || size > 60 || (penSeen && now - lastPenAt < 450)) return;
-  stopScroll();
-  fscroll = { id: 't' + id, y, t: now, vy: 0, moved: false };
+  stopScroll(); fingers.set(id, { x, y });
+  if (fingers.size === 1) fscroll = { id, x, y, t: now, vx: 0, vy: 0, moved: false };
+  else if (fingers.size === 2) { fscroll = null; startPinch(); }
 }
-function moveFingerScroll(y) {
-  const now = performance.now(), dy = y - fscroll.y, dt = Math.max(1, now - fscroll.t);
+function fingerMove(id, x, y) {
+  const f = fingers.get(id); if (!f) return;
+  f.x = x; f.y = y;
+  if (pinch) return updatePinch();
+  if (!fscroll || fscroll.id !== id) return;
+  const now = performance.now(), dx = x - fscroll.x, dy = y - fscroll.y, dt = Math.max(1, now - fscroll.t);
   if (cur || (penSeen && now - lastPenAt < 300)) return;
-  if (!fscroll.moved && Math.abs(dy) < 4) return;
+  if (!fscroll.moved && Math.hypot(dx, dy) < 4) return;
   fscroll.moved = true;
-  scroller.scrollTop -= dy;
-  fscroll.vy = .8 * (dy / dt) + .2 * fscroll.vy; fscroll.y = y; fscroll.t = now;
+  scroller.scrollTop -= dy; scroller.scrollLeft -= dx;
+  fscroll.vx = .8 * (dx / dt) + .2 * fscroll.vx; fscroll.vy = .8 * (dy / dt) + .2 * fscroll.vy; fscroll.x = x; fscroll.y = y; fscroll.t = now;
+}
+function fingerUp(id) {
+  if (!fingers.has(id)) return; fingers.delete(id);
+  if (pinch) { if (fingers.size < 2) endPinch(); return; }
+  if (fscroll && fscroll.id === id) endFingerScroll();
 }
 function endFingerScroll() {
-  let v = fscroll.vy * 16; const stale = performance.now() - fscroll.t > 80; fscroll = null;
-  if (stale || Math.abs(v) < 1) return;
-  const step = () => { scroller.scrollTop -= v; v *= .95; if (Math.abs(v) > .4) inertia = requestAnimationFrame(step); else inertia = 0; };
+  let vx = fscroll.vx * 16, vy = fscroll.vy * 16; const stale = performance.now() - fscroll.t > 80; fscroll = null;
+  if (stale || Math.hypot(vx, vy) < 1) return;
+  const step = () => { scroller.scrollTop -= vy; scroller.scrollLeft -= vx; vx *= .95; vy *= .95; if (Math.hypot(vx, vy) > .4) inertia = requestAnimationFrame(step); else inertia = 0; };
   inertia = requestAnimationFrame(step);
 }
+const ZMIN = .6, ZMAX = 3;
+function startPinch() {
+  const [a, b] = [...fingers.values()], r = scroller.getBoundingClientRect();
+  const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+  const ox = scroller.scrollLeft + mx - r.left - pagesEl.offsetLeft, oy = scroller.scrollTop + my - r.top - pagesEl.offsetTop;
+  pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx, my, ox, oy, z0: zoom, k: 1, tx: 0, ty: 0 };
+  pagesEl.style.transformOrigin = `${ox}px ${oy}px`; pagesEl.style.willChange = 'transform';
+}
+function updatePinch() {
+  const [a, b] = [...fingers.values()]; if (!b) return;
+  const d = Math.hypot(a.x - b.x, a.y - b.y), z = Math.min(ZMAX, Math.max(ZMIN, pinch.z0 * d / pinch.d0));
+  pinch.k = z / pinch.z0; pinch.tx = (a.x + b.x) / 2 - pinch.mx; pinch.ty = (a.y + b.y) / 2 - pinch.my;
+  pagesEl.style.transform = `translate(${pinch.tx}px,${pinch.ty}px) scale(${pinch.k})`;
+  showZoom(z);
+}
+function endPinch() {
+  const p = pinch; pinch = null; fscroll = null;
+  pagesEl.style.transform = ''; pagesEl.style.willChange = '';
+  setZoom(p.z0 * p.k, p);
+}
+function setZoom(z, p) {
+  const r = scroller.getBoundingClientRect();
+  const old = zoom; zoom = Math.min(ZMAX, Math.max(ZMIN, z)); if (Math.abs(zoom - 1) < .04) zoom = 1;
+  const k = zoom / old;
+  // keep the point under the fingers where it was
+  const ox = p ? p.ox : scroller.scrollLeft + scroller.clientWidth / 2 - pagesEl.offsetLeft, oy = p ? p.oy : scroller.scrollTop + scroller.clientHeight / 2 - pagesEl.offsetTop;
+  const mx = p ? p.mx + p.tx - r.left : scroller.clientWidth / 2, my = p ? p.my + p.ty - r.top : scroller.clientHeight / 2;
+  layout();
+  scroller.scrollLeft = pagesEl.offsetLeft + ox * k - mx;
+  scroller.scrollTop = pagesEl.offsetTop + oy * k - my;
+  showZoom(zoom);
+}
+function showZoom(z) { const t = $('toast'); t.textContent = Math.round(z * 100) + '%'; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 900); }
 function stopScroll() { if (inertia) cancelAnimationFrame(inertia); inertia = 0; }
 // GoodNotes-style: a highlighter stroke that is nearly straight snaps to a perfectly straight line
 function straighten(s) {
@@ -320,7 +372,7 @@ function frame() { if (!rafId) rafId = requestAnimationFrame(drawLive); }
 function drawLive() {
   rafId = 0; if (!cur || cur.erase) return;
   const { v, s } = cur; if (!v.on) return;
-  const pts = cur.pred ? s.pts.concat(cur.pred) : s.pts, pad = (s.t === 'hl' ? HL_SIZE[s.s] : PEN_SIZE[s.s] * 1.6) + 4;
+  const pts = cur.pred ? s.pts.concat(cur.pred) : s.pts, pad = widthOf(s) * (s.t === 'hl' ? 1 : 1.7) + 6;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const p of pts) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
   const box = [x0 - pad, y0 - pad, x1 + pad, y1 + pad], o = cur.box || box;
@@ -335,7 +387,7 @@ function eraseAt([x, y]) {
   if (hit) repaint(cur.v, cur.removed);
 }
 function hitStroke(s, x, y) {
-  const r = ERASE_R + (s.t === 'hl' ? HL_SIZE[s.s] / 2 : 2), r2 = r * r, p = s.pts;
+  const r = ERASE_R + (s.t === 'hl' ? widthOf(s) / 2 : 2), r2 = r * r, p = s.pts;
   for (let i = 0; i < p.length; i++) {
     const a = p[i], b = p[i + 1] || a, dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
     let t = L ? ((x - a[0]) * dx + (y - a[1]) * dy) / L : 0; t = Math.max(0, Math.min(1, t));
@@ -380,8 +432,18 @@ function renderSwatches() {
   }
   document.documentElement.style.setProperty('--tc', penColor); document.documentElement.style.setProperty('--hc', hlColor);
 }
-function syncSizes() { const c = tool === 'hl' ? hlSize : penSize; document.querySelectorAll('[data-size]').forEach(b => b.setAttribute('aria-pressed', tool !== 'eraser' && +b.dataset.size === c)); }
-document.querySelectorAll('[data-size]').forEach(b => b.onclick = () => { if (tool === 'hl') hlSize = +b.dataset.size; else { penSize = +b.dataset.size; if (tool === 'eraser') tool = 'pen'; } prefs.set('size', penSize); prefs.set('hlSize', hlSize); setTool(tool); });
+function syncSizes() {
+  const hl = tool === 'hl', r = hl ? HL_RANGE : PEN_RANGE, w = hl ? hlW : penW, el = $('thick');
+  el.min = r[0]; el.max = r[1]; el.step = hl ? 1 : .2; el.value = w; el.disabled = tool === 'eraser';
+  const pct = (w - r[0]) / (r[1] - r[0]) * 100; el.style.setProperty('--pct', pct + '%');
+  const d = $('thickDot'); const px = Math.max(3, Math.min(22, w * (hl ? .55 : 1.7) * .9));
+  d.style.width = d.style.height = px + 'px'; d.style.background = hl ? hlColor : penColor; d.style.opacity = hl ? .7 : 1;
+  $('thickVal').textContent = (hl ? w : w.toFixed(1));
+}
+$('thick').addEventListener('input', e => {
+  const v = +e.target.value; if (tool === 'hl') hlW = v; else { penW = v; if (tool === 'eraser') tool = 'pen'; }
+  prefs.set('penW', penW); prefs.set('hlW', hlW); syncSizes();
+});
 
 /* =========================================================
    Editor menus: templates, paper, pages
@@ -591,7 +653,7 @@ async function openNotebook(id, fresh) {
   closeAllPops(); busy('Opening…');
   const d = migrate(await store.loadNb(id)); busy('');
   if (!d) { toast('Could not open that notebook'); return renderHome(); }
-  doc = d; nbId = id; undoStack = []; redoStack = []; currentPage = 0; results = null; overrides.clear(); mathCache.clear(); textCache.clear();
+  doc = d; nbId = id; undoStack = []; redoStack = []; currentPage = 0; zoom = 1; results = null; overrides.clear(); mathCache.clear(); textCache.clear();
   syncUndo(); $('title').value = doc.title;
   $('home').hidden = true; $('editor').hidden = false; prefs.set('last', id);
   buildPages(); scroller.scrollTop = 0;
@@ -646,7 +708,7 @@ function rasterise(strokes, { maxSide = 1800, scale = 2, bold = 14, margin = 10 
   g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round';
   const hs = strokes.map(s => { const q = bbox([s]); return Math.max(q.y1 - q.y0, q.x1 - q.x0); }).filter(h => h > 10).sort((a, b) => a - b);
   const minW = (hs.length ? hs[hs.length >> 1] : 40) / bold;
-  for (const s of strokes) drawPlain(g, s, Math.max(minW, PEN_SIZE[s.s] * 1.2));
+  for (const s of strokes) drawPlain(g, s, Math.max(minW, Math.min(widthOf(s), 6) * 1.2));
   return { c, g };
 }
 function mathPixels(strokes) {
@@ -844,7 +906,7 @@ $('printPdf').onclick = () => {
 /* =========================================================
    Start
    ========================================================= */
-penColor = prefs.get('pen', penColor); hlColor = prefs.get('hl', hlColor); penSize = prefs.get('size', 1); hlSize = prefs.get('hlSize', 1); fingerDraws = prefs.get('finger', false);
+penColor = prefs.get('pen', penColor); hlColor = prefs.get('hl', hlColor); penW = prefs.get('penW', 3.6); hlW = prefs.get('hlW', 24); fingerDraws = prefs.get('finger', false);
 buildThemeSwitches(); setTool('pen'); syncFinger(); syncUndo();
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyTheme(prefs.get('theme', 'auto')));
 {

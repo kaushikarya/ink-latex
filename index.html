@@ -75,10 +75,10 @@
   <span class="vsep"></span>
   <div class="swatches" id="swatches"></div>
   <span class="vsep hide-s"></span>
-  <div class="sizes hide-s" id="sizes">
-    <button class="sz" data-size="0" aria-label="Fine" aria-pressed="false"><i style="--d:4px"></i></button>
-    <button class="sz" data-size="1" aria-label="Medium" aria-pressed="true"><i style="--d:7px"></i></button>
-    <button class="sz" data-size="2" aria-label="Bold" aria-pressed="false"><i style="--d:11px"></i></button>
+  <div class="thick" title="Thickness">
+    <span class="tdot"><i id="thickDot"></i></span>
+    <input type="range" id="thick" min="1" max="12" step=".2" value="3.6" aria-label="Pen thickness">
+    <span class="tval" id="thickVal">3.6</span>
   </div>
   <span class="vsep"></span>
   <button class="ib sm" id="undo" aria-label="Undo" title="Undo"><svg class="i" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 010 11H11"/></svg></button>
