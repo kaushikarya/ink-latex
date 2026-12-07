@@ -461,3 +461,6 @@ body{background:
   linear-gradient(160deg,light-dark(#fdf6ee,#163356) 0%,light-dark(#f4f0ea,#0b192c) 45%,light-dark(#e6ecf4,#050b15) 100%);
   background-attachment:fixed}
 .desk-fade{display:none}
+
+/* v8: the page canvas handles every touch itself (Pencil writes, finger scrolls in JS) */
+.page canvas{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}

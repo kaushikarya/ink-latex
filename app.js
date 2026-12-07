@@ -118,7 +118,7 @@ function buildThemeSwitches() {
 const outlineCache = new WeakMap();
 function strokeOpts(s, last) {
   if (s.t === 'hl') return { size: HL_SIZE[s.s], thinning: 0, smoothing: .6, streamline: .5, simulatePressure: false, last, start: { cap: true }, end: { cap: true } };
-  return { size: PEN_SIZE[s.s] * 1.6, thinning: s.sim ? .45 : .62, smoothing: .62, streamline: .42, simulatePressure: !!s.sim, last, start: { taper: 0, cap: true }, end: { taper: s.sim ? 0 : 6, cap: true } };
+  return { size: PEN_SIZE[s.s] * 1.6, thinning: s.sim ? .45 : .55, smoothing: .55, streamline: s.sim ? .45 : .28, simulatePressure: !!s.sim, easing: t => Math.sin(t * Math.PI / 2), last, start: { taper: 0, cap: true }, end: { taper: s.sim ? 0 : 4, cap: true } };
 }
 function outlinePath(pts) {
   const p = new Path2D(); const n = pts.length; if (n < 2) return p;
@@ -171,7 +171,7 @@ new ResizeObserver(layout).observe(scroller);
 const io = new IntersectionObserver(es => { for (const e of es) { const v = views.find(x => x.el === e.target); if (v) e.isIntersecting ? allocate(v) : release(v); } }, { root: scroller, rootMargin: '1000px 0px' });
 function allocate(v) {
   const page = doc.pages[v.i]; if (!page) return;
-  const r = v.el.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2.5), h = hOf(page);
+  const r = v.el.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2), h = hOf(page);
   for (const cv of [v.base, v.live]) { cv.width = Math.round(r.width * d); cv.height = Math.round(r.width * d * h / PW); }
   v.k = v.base.width / PW; v.on = true;
   v.bctx.setTransform(v.k, 0, 0, v.k, 0, 0); v.lctx.setTransform(v.k, 0, 0, v.k, 0, 0);
@@ -205,43 +205,79 @@ function addPage(tpl, at = doc.pages.length) {
 /* =========================================================
    Input: Apple Pencil writes, finger scrolls
    ========================================================= */
+/* Pencil writes. A finger scrolls the notebook (handled here, so the browser never
+   steals a Pencil stroke to scroll). Palm touches are ignored while you write. */
+let lastPenAt = 0, fscroll = null, inertia = 0;
 function bindInput(v) {
   const cv = v.base;
-  const pos = e => { const r = cv.getBoundingClientRect(), k = PW / r.width; return [+((e.clientX - r.left) * k).toFixed(2), +((e.clientY - r.top) * k).toFixed(2), e.pointerType === 'pen' ? Math.max(.05, +(e.pressure || .5).toFixed(3)) : .5]; };
-  const block = e => { for (const t of e.changedTouches) if (t.touchType === 'stylus' || fingerDraws) { e.preventDefault(); return; } };
+  let rect = null;
+  const pos = e => { const r = rect || cv.getBoundingClientRect(), k = PW / r.width; return [+((e.clientX - r.left) * k).toFixed(2), +((e.clientY - r.top) * k).toFixed(2), e.pointerType === 'pen' ? Math.max(.05, +(e.pressure || .5).toFixed(3)) : .5]; };
+  // stop iOS from turning any touch on the page into scrolling, selection or the magnifier
+  const block = e => { if (e.cancelable) e.preventDefault(); };
   cv.addEventListener('touchstart', block, { passive: false });
   cv.addEventListener('touchmove', block, { passive: false });
+  cv.addEventListener('contextmenu', block);
   cv.addEventListener('pointerdown', e => {
-    const ok = e.pointerType === 'pen' ? (penSeen = true) : e.pointerType === 'mouse' || fingerDraws;
+    if (e.pointerType === 'pen') { penSeen = true; lastPenAt = performance.now(); stopScroll(); }
+    if (e.pointerType === 'touch' && !fingerDraws) { startFingerScroll(e, cv); return; }
+    const ok = e.pointerType === 'pen' || e.pointerType === 'mouse' || fingerDraws;
     if (!ok || cur) return;
-    e.preventDefault(); cv.setPointerCapture(e.pointerId);
-    closeAllPops(); currentPage = v.i; updateCounter();
+    e.preventDefault(); cv.setPointerCapture(e.pointerId); rect = cv.getBoundingClientRect();
+    closeAllPops(); if (currentPage !== v.i) { currentPage = v.i; updateCounter(); }
     const erase = tool === 'eraser' || e.button === 5 || (e.buttons & 32);
     const s = tool === 'hl' && !erase ? { t: 'hl', c: hlColor, s: hlSize, pts: [pos(e)] } : { t: 'pen', c: penColor, s: penSize, sim: e.pointerType !== 'pen', pts: [pos(e)] };
-    cur = { v, id: e.pointerId, erase, removed: new Set(), s, pred: null };
+    cur = { v, id: e.pointerId, erase, removed: new Set(), s, pred: null, box: null };
     if (erase) eraseAt(cur.s.pts[0]); else frame();
   });
   cv.addEventListener('pointermove', e => {
+    if (fscroll && fscroll.id === e.pointerId) { moveFingerScroll(e); return; }
     if (!cur || cur.v !== v || e.pointerId !== cur.id) return;
+    if (e.pointerType === 'pen') lastPenAt = performance.now();
     const evs = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
     for (const ev of evs.length ? evs : [e]) {
       const p = pos(ev), pts = cur.s.pts, l = pts[pts.length - 1];
-      if (Math.abs(p[0] - l[0]) + Math.abs(p[1] - l[1]) < .35) continue;
+      if (Math.abs(p[0] - l[0]) + Math.abs(p[1] - l[1]) < .3) { if (p[2] !== .5) l[2] = Math.max(l[2], p[2]); continue; }
       pts.push(p); if (cur.erase) eraseAt(p);
     }
     if (!cur.erase) { const pr = e.getPredictedEvents ? e.getPredictedEvents() : []; cur.pred = pr.length ? pr.slice(0, 2).map(pos) : null; frame(); }
   });
   const end = e => {
+    if (fscroll && fscroll.id === e.pointerId) { endFingerScroll(); return; }
     if (!cur || cur.v !== v || e.pointerId !== cur.id) return;
-    const c = cur; cur = null; cancelAnimationFrame(rafId); rafId = 0;
+    if (e.pointerType === 'pen') lastPenAt = performance.now();
+    const c = cur; cur = null; rect = null; cancelAnimationFrame(rafId); rafId = 0;
     const page = doc.pages[v.i];
     if (c.erase) { if (c.removed.size) change(v.i, page.strokes.filter(s => !c.removed.has(s))); return; }
     if (c.s.t === 'hl') straighten(c.s);
-    v.lctx.clearRect(0, 0, PW, hOf(page));
+    // bake first, then clear the live layer in the same frame so the ink never flickers
     change(v.i, [...page.strokes, c.s], c.s);
+    v.lctx.clearRect(0, 0, PW, hOf(page));
   };
   cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
 }
+function startFingerScroll(e, cv) {
+  const now = performance.now();
+  // palm rejection: ignore big contacts, touches while writing, and touches right after the Pencil lifts
+  if (cur || e.width > 44 || e.height > 44 || (penSeen && now - lastPenAt < 450)) return;
+  stopScroll();
+  cv.setPointerCapture(e.pointerId);
+  fscroll = { id: e.pointerId, y: e.clientY, x: e.clientX, t: now, vy: 0, moved: false };
+}
+function moveFingerScroll(e) {
+  const now = performance.now(), dy = e.clientY - fscroll.y, dt = Math.max(1, now - fscroll.t);
+  if (penSeen && now - lastPenAt < 300) return;
+  if (!fscroll.moved && Math.abs(dy) < 4) return;
+  fscroll.moved = true;
+  scroller.scrollTop -= dy;
+  fscroll.vy = .8 * (dy / dt) + .2 * fscroll.vy; fscroll.y = e.clientY; fscroll.t = now;
+}
+function endFingerScroll() {
+  let v = fscroll.vy * 16; const stale = performance.now() - fscroll.t > 80; fscroll = null;
+  if (stale || Math.abs(v) < 1) return;
+  const step = () => { scroller.scrollTop -= v; v *= .95; if (Math.abs(v) > .4) inertia = requestAnimationFrame(step); else inertia = 0; };
+  inertia = requestAnimationFrame(step);
+}
+function stopScroll() { if (inertia) cancelAnimationFrame(inertia); inertia = 0; }
 // GoodNotes-style: a highlighter stroke that is nearly straight snaps to a perfectly straight line
 function straighten(s) {
   const p = s.pts; if (p.length < 3) return;
@@ -255,7 +291,13 @@ function frame() { if (!rafId) rafId = requestAnimationFrame(drawLive); }
 function drawLive() {
   rafId = 0; if (!cur || cur.erase) return;
   const { v, s } = cur; if (!v.on) return;
-  v.lctx.clearRect(0, 0, PW, hOf(doc.pages[v.i]));
+  const pts = cur.pred ? s.pts.concat(cur.pred) : s.pts, pad = (s.t === 'hl' ? HL_SIZE[s.s] : PEN_SIZE[s.s] * 1.6) + 4;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of pts) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+  const box = [x0 - pad, y0 - pad, x1 + pad, y1 + pad], o = cur.box || box;
+  const cx0 = Math.min(o[0], box[0]), cy0 = Math.min(o[1], box[1]), cx1 = Math.max(o[2], box[2]), cy1 = Math.max(o[3], box[3]);
+  v.lctx.clearRect(cx0, cy0, cx1 - cx0, cy1 - cy0);
+  cur.box = box;
   paintStroke(v.lctx, s, doc.pages[v.i].bg ? 'white' : doc.paper, false, cur.pred || []);
 }
 function eraseAt([x, y]) {
